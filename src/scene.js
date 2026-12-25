@@ -6,12 +6,13 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 
-const W = 1920, H = 1080;
+// Logical size in px. layout() changes it to match the screen; 1920x1080 is the reference frame.
+let W = 1920, H = 1080;
 const FOV = 38;
 const HT = 10.6;      // tree height
 const RT = 4.7;       // tree base radius
 const STAR_Y = HT + 0.2;
-const PX_SCALE = (H / 2) / Math.tan(THREE.MathUtils.degToRad(FOV / 2)); // world size -> px at distance 1
+const PX_SCALE = 540 / Math.tan(THREE.MathUtils.degToRad(FOV / 2)); // world size -> px at distance 1
 
 // ---------- timeline (seconds) ----------
 const T = {
@@ -80,7 +81,8 @@ function orbS(t) {
 const treeRot = (t) => 0.16 * Math.max(0, t - T.tree0) + 0.0;
 
 // ---------- renderer ----------
-const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+const EXPORTING = new URLSearchParams(location.search).has('render');
+const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: EXPORTING, powerPreference: 'high-performance' });
 renderer.setPixelRatio(1);
 renderer.setSize(W, H);
 renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
@@ -91,6 +93,8 @@ const scene = new THREE.Scene();
 const overlayScene = new THREE.Scene(); // drawn after bloom (title)
 const camera = new THREE.PerspectiveCamera(FOV, W / H, 0.05, 1200);
 const RES = new THREE.Vector2(W, H);
+const SCALE = { value: PX_SCALE }; // world size -> px, including the camera zoom
+const DENS = { value: 1 };         // fraction of the tree particles drawn
 const DPR = { value: 1 }; // internal resolution scale, shared by shaders that work in pixels
 
 const additive = (mat) => Object.assign(mat, { transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
@@ -230,7 +234,7 @@ scene.add(bg);
 // ---------- generic point material ----------
 function pointMaterial(vertexBody, uniforms, extraAttr = '', frag = null) {
   return additive(new THREE.ShaderMaterial({
-    uniforms: Object.assign({ uTime: { value: 0 }, uDpr: DPR, uScale: { value: PX_SCALE }, uTreeRot: { value: 0 } }, uniforms),
+    uniforms: Object.assign({ uTime: { value: 0 }, uDpr: DPR, uScale: SCALE, uTreeRot: { value: 0 } }, uniforms),
     vertexShader: /* glsl */`
       ${GLSL_COMMON}
       uniform float uTime, uScale, uTreeRot, uDpr;
@@ -362,10 +366,10 @@ const treeMat = pointMaterial(/* glsl */`
   float facing = dot(normalize(tp.xz + 1e-4), normalize(cameraPosition.xz + 1e-4));
   a *= mix(1.0, mix(0.55, 1.0, smoothstep(-0.8, 0.6, facing)), kt);
   a *= mix(1.0, mix(0.55, 1.0, smoothstep(0.0, 0.3, yN)), kt);
-  a += sparkle * kt * 0.5;
+  a = a / uDens + sparkle * kt * 0.5; // fewer particles, same overall brightness
   a *= 1.0 - 0.0*yN;
   wsize = 0.028 + 0.035*aRnd.z*aRnd.z + sparkle*0.03;
-`, {}, 'attribute vec3 aTree; attribute vec3 aDisc; attribute vec4 aRnd;');
+`, { uDens: DENS }, 'attribute vec3 aTree; attribute vec3 aDisc; attribute vec4 aRnd;');
 const treePts = pointsFrom({ position: [aTree.slice(), 3], aTree: [aTree, 3], aDisc: [aDisc, 3], aRnd: [aRnd, 4] }, treeMat);
 
 // ---------- screen-facing ribbon (orb trail, tree spiral, halo ring) ----------
@@ -391,7 +395,7 @@ function makeRibbon(points, opts) {
   geo.setIndex(idx);
   const mat = additive(new THREE.ShaderMaterial({
     uniforms: {
-      uRes: { value: RES }, uScale: { value: PX_SCALE }, uRot: { value: 0 }, uHead: { value: 1 }, uTail: { value: 0 },
+      uRes: { value: RES }, uScale: SCALE, uRot: { value: 0 }, uHead: { value: 1 }, uTail: { value: 0 },
       uWidth: { value: opts.width }, uAlpha: { value: 1 }, uFacingAmt: { value: opts.facing ?? 0 },
       uColor: { value: new THREE.Color(...(opts.color || [1, 1, 1])) }, uHeadGlow: { value: opts.headGlow ?? 0 },
       uFadeLen: { value: opts.fadeLen ?? 0 }, uCenter: { value: opts.center || new THREE.Vector3() },
@@ -478,6 +482,7 @@ const ringMat = pointMaterial(/* glsl */`
 pointsFrom({ position: [new Float32Array(N_RING * 3), 3], aA: [rgA, 4] }, ringMat);
 // second ring when the star ignites
 const ring2Mat = ringMat.clone();
+ring2Mat.uniforms.uDpr = DPR; ring2Mat.uniforms.uScale = SCALE; // clone() copies shared uniforms
 ring2Mat.uniforms.uT0.value = T.ring; ring2Mat.uniforms.uR.value = 13.0; ring2Mat.uniforms.uLife.value = 1.6;
 ring2Mat.uniforms.uC.value = new THREE.Vector3(0, STAR_Y, 0); ring2Mat.uniforms.uTint.value = new THREE.Vector3(1.0, 0.82, 0.55);
 pointsFrom({ position: [new Float32Array(N_RING * 3), 3], aA: [rgA, 4] }, ring2Mat);
@@ -674,20 +679,23 @@ const FW = [
 const SPARKS = 700;
 const FINAL_CAM = { pos: new THREE.Vector3(0, 5.0, 21.0), tgt: new THREE.Vector3(0, 5.8, 0) };
 function screenToWorld(sx, sy, zPlane) {
-  const cam = camera.clone();
+  const cam = camera.clone(); cam.zoom = 1;
   cam.position.copy(FINAL_CAM.pos); cam.lookAt(FINAL_CAM.tgt); cam.updateMatrixWorld(); cam.updateProjectionMatrix();
   const v = new THREE.Vector3(sx * 2 - 1, 1 - sy * 2, 0.5).unproject(cam);
   const dir = v.sub(cam.position).normalize();
   const k = (zPlane - cam.position.z) / dir.z;
   return cam.position.clone().add(dir.multiplyScalar(k));
 }
+let placeFireworks;
 {
   const n = FW.length * SPARKS;
   const lp = new Float32Array(n * 2 * 3), lb = new Float32Array(n * 2 * 4), ld = new Float32Array(n * 2 * 4), lc = new Float32Array(n * 2 * 3);
   const hp = new Float32Array(n * 3), hb = new Float32Array(n * 4), hd = new Float32Array(n * 4), hc = new Float32Array(n * 3);
   let j = 0;
+  const fwZ = [];
   FW.forEach(([t0, sx, sy, cname], bi) => {
     const z = -7 - 3 * rand();
+    fwZ.push(z);
     const c = screenToWorld(sx, sy, z);
     const col = FW_COLORS[cname];
     for (let i = 0; i < SPARKS; i++, j++) {
@@ -730,8 +738,18 @@ function screenToWorld(sx, sy, zPlane) {
   lg.setAttribute('aD', new THREE.BufferAttribute(ld, 4)); lg.setAttribute('aC', new THREE.BufferAttribute(lc, 3));
   const lines = new THREE.LineSegments(lg, lineMat); lines.frustumCulled = false; lines.renderOrder = 10; scene.add(lines);
   var fwLineMat = lineMat;
+  placeFireworks = (tall) => {
+    FW.forEach(([, sx, sy], bi) => {
+      // on tall screens move them into the open sky above the tree
+      const c = screenToWorld(sx, sy + (0.09 + (sy - 0.2) * 0.9 - sy) * tall, fwZ[bi]);
+      for (let i = bi * SPARKS; i < (bi + 1) * SPARKS; i++) {
+        hp.set([c.x, c.y, c.z], i * 3); lp.set([c.x, c.y, c.z, c.x, c.y, c.z], i * 6);
+      }
+    });
+    lg.attributes.position.needsUpdate = true; fwHeads.geometry.attributes.position.needsUpdate = true;
+  };
   var fwHeadMat = pointMaterial(fwMotion + `a *= 0.45; wsize = 0.04;`, {}, 'attribute vec4 aB; attribute vec4 aD; attribute vec3 aC;');
-  pointsFrom({ position: [hp, 3], aB: [hb, 4], aD: [hd, 4], aC: [hc, 3] }, fwHeadMat);
+  var fwHeads = pointsFrom({ position: [hp, 3], aB: [hb, 4], aD: [hd, 4], aC: [hc, 3] }, fwHeadMat);
 }
 
 // ---------- snow ----------
@@ -775,7 +793,7 @@ const shootMat = additive(new THREE.ShaderMaterial({
 const shoot = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), shootMat);
 shoot.frustumCulled = false; shoot.renderOrder = 80; scene.add(shoot);
 
-let textMesh = null;
+let textMesh = null, placeText = null;
 async function buildText() {
   await document.fonts.load('200px GV');
   const fontPx = 240;
@@ -799,9 +817,6 @@ async function buildText() {
   const shTex = new THREE.CanvasTexture(sh); shTex.colorSpace = THREE.NoColorSpace;
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.NoColorSpace; tex.minFilter = THREE.LinearMipmapLinearFilter; tex.generateMipmaps = true; tex.anisotropy = 4;
-  const targetW = 520 * cv.width / (m.width + 1); // ~520px of glyphs on screen
-  const targetH = targetW * cv.height / cv.width;
-  const cx = 960, cy = 1000 - by * (targetH / cv.height) + targetH / 2; // glyph baseline at y=1000
   const mat = new THREE.ShaderMaterial({
     transparent: true, depthTest: false, depthWrite: false,
     uniforms: { uTex: { value: tex }, uReveal: { value: 0 }, uAlpha: { value: 1 }, uPadL: { value: pad / cv.width }, uPadR: { value: 1 - pad / cv.width }, uTime: { value: 0 } },
@@ -819,12 +834,17 @@ async function buildText() {
         gl_FragColor = vec4(col, a * m * uAlpha);
       }`,
   });
-  const x0 = (cx - targetW / 2) / W * 2 - 1, x1 = (cx + targetW / 2) / W * 2 - 1;
-  const y0 = 1 - (cy + targetH / 2) / H * 2, y1 = 1 - (cy - targetH / 2) / H * 2;
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([x0, y0, 0, x1, y0, 0, x1, y1, 0, x0, y1, 0]), 3));
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(12), 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2));
   geo.setIndex([0, 1, 2, 0, 2, 3]);
+  // glyphs are glyphW px wide, sitting on a baseline below the screen centre
+  placeText = (glyphW, below) => {
+    const k = glyphW / m.width, hw = cv.width * k / W;
+    const top = -(below - by * k) / (H / 2), bottom = top - cv.height * k / (H / 2);
+    geo.attributes.position.array.set([-hw, bottom, 0, hw, bottom, 0, hw, top, 0, -hw, top, 0]);
+    geo.attributes.position.needsUpdate = true;
+  };
   textMesh = new THREE.Mesh(geo, mat);
   textMesh.frustumCulled = false; textMesh.renderOrder = 100;
   const shMat = mat.clone(); shMat.uniforms.uTex.value = shTex;
@@ -891,14 +911,17 @@ function update(t) {
   // camera
   camera.position.copy(hermite(CAM_KEYS, 'pos', t));
   camera.lookAt(hermite(CAM_KEYS, 'tgt', t));
+  // narrow screens: start zoomed out so the spiral and the disc fit, then settle on the tree
+  camera.zoom = 1 - 0.34 * narrow * smooth(0.9, 1.8, t) * (1 - smooth(4.4, 6.2, t));
+  SCALE.value = PX_SCALE * camera.zoom;
   camera.updateMatrixWorld(); camera.updateProjectionMatrix();
 
   // horizon position on screen (where a far, eye-level point lands)
   tmpV.set(camera.position.x, camera.position.y, camera.position.z - 1e4).project(camera);
-  const horizon = clamp(tmpV.y * 0.5 + 0.5 - 0.035, 0.05, 0.95);
+  const horizon = clamp(tmpV.y * 0.5 + 0.5 - 0.035 * 1080 / H, 0.05, 0.95);
   const camDist = camera.position.length();
   const U = bgMat.uniforms;
-  U.uTime.value = t; U.uHorizon.value = horizon; U.uTreeScale.value = clamp(0.85 + 3.0 / camDist, 0.9, 1.15);
+  U.uTime.value = t; U.uHorizon.value = horizon; U.uTreeScale.value = clamp(0.85 + 3.0 / camDist, 0.9, 1.15) * 1080 / H;
   U.uAurora.value = 0.35 * smooth(T.aurora0, T.aurora0 + 2.0, t) + 0.65 * smooth(T.aurora1 - 1.5, T.aurora1 + 0.5, t);
   U.uWater.value = smooth(T.aurora1 - 1.0, T.aurora1 + 1.5, t);
   const baseA = smooth(T.tree0 + 0.4, T.tree0 + 2.0, t);
@@ -989,7 +1012,7 @@ function update(t) {
   shoot.visible = sk > 0 && sk < 1;
   if (shoot.visible) {
     const e = easeOut(sk * 1.1);
-    const hx = -0.05 + 0.58 * e, hy = 0.27 - 0.02 * e;
+    const hx = -0.05 + 0.58 * e, hy = 0.27 - 0.02 * e - 0.05 * tall;
     const tl = 0.32;
     shootMat.uniforms.uB.value.set(hx * W, (1 - hy) * H);
     shootMat.uniforms.uA.value.set((hx - tl) * W, (1 - hy - 0.006) * H);
@@ -1010,8 +1033,24 @@ function update(t) {
 }
 // halo ring scaling must be around the star; geometry is centred at x=z=0 so scaling x/z is fine.
 
-window.setQuality = function (q) {
-  DPR.value = q;
+// Fit the scene to a screen of the given aspect ratio. Wide screens keep the reference height;
+// narrow ones keep at least 960 px of width and gain height, so the tree always fills the frame.
+let narrow = 0, tall = 0;
+window.layout = function (aspect) {
+  W = Math.max(960, Math.round(1080 * aspect)); H = Math.max(1080, Math.round(960 / aspect));
+  narrow = clamp((1500 - W) / 540); tall = clamp((H - 1080) / 800);
+  RES.set(W, H);
+  camera.aspect = W / H;
+  camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(H / 2 / PX_SCALE));
+  camera.updateProjectionMatrix();
+  renderer.setSize(W, H); composer.setSize(W, H);
+  placeFireworks(tall);
+  const below = clamp(H / 2 - 80, 460, 680);
+  placeText(520 + 200 * (below - 460) / 220, below);
+};
+window.setQuality = function (q, density = 1) {
+  DPR.value = q; DENS.value = density;
+  treePts.geometry.setDrawRange(0, Math.floor(N_TREE * density));
   renderer.setPixelRatio(q);
   composer.setPixelRatio(q);
 };
@@ -1022,6 +1061,7 @@ window.renderAt = function (t) {
 };
 window.ready = (async () => {
   await buildText();
+  window.layout(EXPORTING ? 16 / 9 : innerWidth / innerHeight);
   renderer.compile(scene, camera);
   window.renderAt(0);
   return true;
