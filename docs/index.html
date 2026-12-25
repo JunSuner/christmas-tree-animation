@@ -4,15 +4,23 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#02040b">
-<meta name="description" content="用代码生成的粒子圣诞树动画">
+<meta name="description" content="用代码实时渲染的粒子圣诞树动画">
 <title>Merry Christmas</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎄</text></svg>">
 <style>
+  @font-face { font-family: 'GV'; src: url('vendor/fonts/great-vibes.woff2') format('woff2'); }
   html, body { margin: 0; height: 100%; background: #02040b; overflow: hidden; }
-  video { display: block; width: 100%; height: 100vh; height: 100dvh; object-fit: contain; }
+  /* scene.js sizes the canvas in the page; !important overrides its inline size */
+  canvas { display: block; width: 100% !important; height: 100vh !important; height: 100dvh !important; object-fit: contain; }
+  #fallback { position: fixed; inset: 0; background: url('poster.jpg') center / contain no-repeat; color: #fff; font: 16px/1.5 system-ui, sans-serif; display: grid; align-items: end; justify-items: center; padding: 24px; }
+  #fallback[hidden] { display: none; }
 </style>
+<script type="importmap">
+{ "imports": { "three": "./vendor/build/three.module.js", "three/addons/": "./vendor/" } }
+</script>
 </head>
 <body>
-<video src="christmas-tree.mp4" poster="poster.jpg" autoplay muted loop playsinline controls aria-label="粒子圣诞树动画"></video>
+<div id="fallback" hidden>当前浏览器无法运行 WebGL 2 动画，这里显示的是静态画面。</div>
+<script type="module" src="./player.js"></script>
 </body>
 </html>

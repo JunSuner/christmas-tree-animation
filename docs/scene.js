@@ -91,6 +91,7 @@ const scene = new THREE.Scene();
 const overlayScene = new THREE.Scene(); // drawn after bloom (title)
 const camera = new THREE.PerspectiveCamera(FOV, W / H, 0.05, 1200);
 const RES = new THREE.Vector2(W, H);
+const DPR = { value: 1 }; // internal resolution scale, shared by shaders that work in pixels
 
 const additive = (mat) => Object.assign(mat, { transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
 
@@ -98,14 +99,14 @@ const additive = (mat) => Object.assign(mat, { transparent: true, depthWrite: fa
 const bgMat = new THREE.ShaderMaterial({
   depthTest: false, depthWrite: false,
   uniforms: {
-    uTime: { value: 0 }, uRes: { value: RES }, uHorizon: { value: 0.42 },
+    uTime: { value: 0 }, uDpr: DPR, uRes: { value: RES }, uHorizon: { value: 0.42 },
     uAurora: { value: 0 }, uWater: { value: 0 }, uTreeScale: { value: 1 }, uPan: { value: 0 },
     uBaseGlow: { value: 0 }, uBaseGlowPos: { value: new THREE.Vector2(0.5, 0.1) },
   },
   vertexShader: `void main(){ gl_Position = vec4(position.xy, 0.9999, 1.0); }`,
   fragmentShader: /* glsl */`
     uniform float uTime, uHorizon, uAurora, uWater, uTreeScale, uPan, uBaseGlow;
-    uniform vec2 uRes, uBaseGlowPos;
+    uniform float uDpr; uniform vec2 uRes, uBaseGlowPos;
     float hash(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
     float hash1(float n){ return fract(sin(n)*43758.5453123); }
     float noise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
@@ -165,7 +166,7 @@ const bgMat = new THREE.ShaderMaterial({
     }
 
     void main(){
-      vec2 uv = gl_FragCoord.xy / uRes;
+      vec2 uv = gl_FragCoord.xy / uDpr / uRes;
       float aspect = uRes.x/uRes.y;
       float h = uHorizon;
       float t = uTime;
@@ -176,7 +177,7 @@ const bgMat = new THREE.ShaderMaterial({
       col += vec3(0.02, 0.035, 0.06) * exp(-abs(uv.y - h)*14.0);
 
       // stars
-      vec2 g = gl_FragCoord.xy / 3.0;
+      vec2 g = gl_FragCoord.xy / uDpr / 3.0;
       vec2 id = floor(g); vec2 f = fract(g) - 0.5;
       float r = hash(id);
       if (r > 0.9965 && uv.y > h) {
@@ -229,10 +230,10 @@ scene.add(bg);
 // ---------- generic point material ----------
 function pointMaterial(vertexBody, uniforms, extraAttr = '', frag = null) {
   return additive(new THREE.ShaderMaterial({
-    uniforms: Object.assign({ uTime: { value: 0 }, uScale: { value: PX_SCALE }, uTreeRot: { value: 0 } }, uniforms),
+    uniforms: Object.assign({ uTime: { value: 0 }, uDpr: DPR, uScale: { value: PX_SCALE }, uTreeRot: { value: 0 } }, uniforms),
     vertexShader: /* glsl */`
       ${GLSL_COMMON}
-      uniform float uTime, uScale, uTreeRot;
+      uniform float uTime, uScale, uTreeRot, uDpr;
       ${Object.keys(uniforms).map(k => `uniform ${glslType(uniforms[k].value)} ${k};`).join('\n')}
       ${extraAttr}
       varying vec3 vCol; varying float vAlpha; varying float vSoft;
@@ -240,7 +241,7 @@ function pointMaterial(vertexBody, uniforms, extraAttr = '', frag = null) {
         vec3 p; vec3 c; float a; float wsize; float soft = 0.0;
         ${vertexBody}
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
-        float px = wsize * uScale / max(-mv.z, 0.01);
+        float px = wsize * uScale * uDpr / max(-mv.z, 0.01);
         float minPx = 1.6;
         if (px < minPx) { a *= (px/minPx)*(px/minPx); px = minPx; }
         gl_PointSize = min(px, 256.0);
@@ -338,7 +339,7 @@ const treeMat = pointMaterial(/* glsl */`
   float kc = smoothstep(${T.col0.toFixed(3)} + aRnd.w*0.25, ${T.col1.toFixed(3)} + aRnd.w*0.25, t);
   float yN = aTree.y / HT;
   float ca = ang + t*1.2;
-  float cr = (0.25 + 1.5*aRnd.z) * (1.0 - 0.55*yN);
+  float cr = (0.2 + 2.6*aRnd.z*(0.5 + 0.9*aRnd.x)) * (1.0 - 0.55*yN);
   vec3 colp = vec3(cr*cos(ca), aTree.y*0.92 + 0.15, cr*sin(ca));
   p = mix(p, colp, kc);
   // 3) settle onto the tree, bottom first
@@ -350,10 +351,13 @@ const treeMat = pointMaterial(/* glsl */`
 
   vec3 white = vec3(0.92, 0.95, 1.0);
   vec3 ice = mix(vec3(0.55, 0.72, 1.0), white, aRnd.w*aRnd.w*0.8);
-  c = mix(white, ice, kt);
+  c = mix(mix(white, vec3(0.55, 0.68, 1.0), kc), ice, kt);
   float tw = 0.6 + 0.4*sin(t*(1.5 + aRnd.z*5.0) + aRnd.y*60.0);
   float sparkle = step(0.985, aRnd.z) * (0.5 + 0.5*sin(t*6.0 + aRnd.x*90.0));
-  a = ke * (1.0 - 0.6*kc*(1.0 - kt)) * mix(0.4 + 0.2*tw, 0.065 + 0.08*tw, kt);
+  // the disc packs into a much smaller area as it shrinks, so fade it to keep it from burning out
+  float discA = (0.4 + 0.2*tw) * mix(1.0, 0.19, 1.0 - smoothstep(0.36, 1.0, dScale));
+  float mistA = 0.06 + 0.055*tw;
+  a = ke * mix(mix(discA, mistA, kc), 0.065 + 0.08*tw, kt);
   // depth cue on the tree: back side dimmer
   float facing = dot(normalize(tp.xz + 1e-4), normalize(cameraPosition.xz + 1e-4));
   a *= mix(1.0, mix(0.55, 1.0, smoothstep(-0.8, 0.6, facing)), kt);
@@ -712,11 +716,11 @@ function screenToWorld(sx, sy, zPlane) {
     c = aC;
   `;
   const lineMat = additive(new THREE.ShaderMaterial({
-    uniforms: { uTime: { value: 0 } },
+    uniforms: { uTime: { value: 0 }, uDpr: DPR },
     vertexShader: /* glsl */`${GLSL_COMMON}
-      uniform float uTime; attribute vec4 aB; attribute vec4 aD; attribute vec3 aC; varying vec3 vCol; varying float vAlpha;
+      uniform float uTime, uDpr; attribute vec4 aB; attribute vec4 aD; attribute vec3 aC; varying vec3 vCol; varying float vAlpha;
       void main(){ vec3 p; vec3 c; float a; ${fwMotion}
-        a *= aB.z > 0.5 ? 0.0 : 0.75;
+        a *= aB.z > 0.5 ? 0.0 : 0.75 * uDpr; // lines are always 1 physical px wide
         vCol = c; vAlpha = a; gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
         if (alive < 0.5) gl_Position = vec4(2.0,2.0,2.0,1.0); }`,
     fragmentShader: `varying vec3 vCol; varying float vAlpha; void main(){ gl_FragColor = vec4(vCol, vAlpha); }`,
@@ -750,12 +754,12 @@ pointsFrom({ position: [new Float32Array(N_SNOW * 3), 3], aS: [sn, 4], aR: [snR,
 
 // ---------- screen-space overlays: shooting star + title ----------
 const shootMat = additive(new THREE.ShaderMaterial({
-  uniforms: { uRes: { value: RES }, uA: { value: new THREE.Vector2() }, uB: { value: new THREE.Vector2() }, uAlpha: { value: 0 } },
+  uniforms: { uDpr: DPR, uRes: { value: RES }, uA: { value: new THREE.Vector2() }, uB: { value: new THREE.Vector2() }, uAlpha: { value: 0 } },
   vertexShader: `void main(){ gl_Position = vec4(position.xy, 0.0, 1.0); }`,
   fragmentShader: /* glsl */`
-    uniform vec2 uRes, uA, uB; uniform float uAlpha;
+    uniform vec2 uRes, uA, uB; uniform float uAlpha, uDpr;
     void main(){
-      vec2 p = gl_FragCoord.xy;
+      vec2 p = gl_FragCoord.xy / uDpr;
       vec2 ab = uB - uA; float L = length(ab);
       float h = clamp(dot(p - uA, ab) / (L*L), 0.0, 1.0);
       float d = length(p - (uA + ab*h));
@@ -1006,6 +1010,11 @@ function update(t) {
 }
 // halo ring scaling must be around the star; geometry is centred at x=z=0 so scaling x/z is fine.
 
+window.setQuality = function (q) {
+  DPR.value = q;
+  renderer.setPixelRatio(q);
+  composer.setPixelRatio(q);
+};
 window.renderAt = function (t) {
   update(t);
   composer.render();
@@ -1018,4 +1027,3 @@ window.ready = (async () => {
   return true;
 })();
 window.T = T;
-window.dbg = { THREE, scene, camera, composer, bloom, renderer, orb, star, trail, ribbon, halo, treePts, helix, update };

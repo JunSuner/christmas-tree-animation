@@ -21,7 +21,7 @@ const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/jav
 function serve() {
   return new Promise((resolve) => {
     const srv = http.createServer((req, res) => {
-      const p = path.join(ROOT, decodeURIComponent(req.url.split('?')[0]));
+      const p = path.join(ROOT, 'docs', decodeURIComponent(req.url.split('?')[0]));
       if (!p.startsWith(ROOT) || !fs.existsSync(p) || fs.statSync(p).isDirectory()) { res.writeHead(404); return res.end(); }
       res.writeHead(200, { 'Content-Type': MIME[path.extname(p)] || 'application/octet-stream' });
       fs.createReadStream(p).pipe(res);
@@ -41,7 +41,7 @@ async function openPage(port) {
   await page.setViewport({ width: 1920, height: 1080, deviceScaleFactor: 1 });
   page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') console.log('[page]', m.text()); });
   page.on('pageerror', (e) => console.log('[pageerror]', e.message));
-  await page.goto(`http://127.0.0.1:${port}/index.html`, { waitUntil: 'load' });
+  await page.goto(`http://127.0.0.1:${port}/index.html?render`, { waitUntil: 'load' });
   await page.waitForFunction('window.ready !== undefined', { timeout: 120000 });
   await page.evaluate('window.ready');
   return { browser, page };

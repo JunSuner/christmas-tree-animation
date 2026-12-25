@@ -1,10 +1,13 @@
 # 粒子圣诞树
 
-用 three.js 逐帧渲染的 20 秒圣诞树动画，1080p 60 帧。
+用 three.js 写的 20 秒圣诞树动画，网页里实时渲染，也可以导出 1080p 60 帧 MP4。
 
-- `docs/`：GitHub Pages 网页和视频（无声）
-- `scene.js`：场景，画面只由时间决定
-- `render.mjs`：无头浏览器渲染，ffmpeg 编码
+在线观看：https://junsuner.github.io/christmas-tree-animation/
+
+- `docs/scene.js`：场景，画面只由时间决定
+- `docs/player.js`：网页实时播放，设备跑不动时自动降低分辨率
+- `docs/vendor/`：three.js（MIT）和 Great Vibes 字体（OFL）
+- `render.mjs`：无头浏览器逐帧渲染，ffmpeg 编码成 MP4
 
 ```
 npm install
